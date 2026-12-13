@@ -33,9 +33,6 @@ import { BONUS_TEMPS_SECONDES, lireParametres } from '../utils/session.utils';
             </svg>
             <span>{{ timer.formate() }}</span>
           </div>
-          @if (!s.estExamen()) {
-            <button type="button" class="icone" (click)="s.pause()" aria-label="Pause (P)">⏸</button>
-          }
         </div>
       </header>
 
@@ -118,10 +115,22 @@ import { BONUS_TEMPS_SECONDES, lireParametres } from '../utils/session.utils';
           <button type="button" class="lien" (click)="confirmerFin.set(true)">Terminer maintenant</button>
           <button type="button" class="lien danger" (click)="s.abandonner()">Abandonner</button>
         </div>
-        <p class="aide">Raccourcis : 1-4 / A-D réponse · Entrée valider · P pause @if (s.estExamen()) { · ← → naviguer · F marquer }</p>
+        <p class="aide">⚠️ Quitter la fenêtre te fait passer directement à la question suivante. Raccourcis : 1-4 / A-D réponse · Entrée valider @if (s.estExamen()) { · ← → naviguer · F marquer }</p>
       }
 
-      @if (confirmerFin()) {
+      @if (s.tempsEcoule()) {
+        <div class="voile">
+          <div class="modale" role="alertdialog" aria-modal="true" aria-labelledby="titre-temps">
+            <h3 id="titre-temps">⏰ Temps écoulé</h3>
+            <p>Le temps imparti est terminé. Tes réponses vont être corrigées.</p>
+            <div class="boutons">
+              <button type="button" class="primaire" (click)="s.terminer()">Voir les résultats</button>
+            </div>
+          </div>
+        </div>
+      }
+
+      @if (confirmerFin() && !s.tempsEcoule()) {
         <div class="voile">
           <div class="modale" role="dialog" aria-modal="true" aria-labelledby="titre-modale">
             <h3 id="titre-modale">Terminer le quiz ?</h3>
@@ -252,7 +261,7 @@ export class PassageQuizComponent implements OnInit, OnDestroy {
   // --- Clavier
   @HostListener('window:keydown', ['$event'])
   surClavier(e: KeyboardEvent): void {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || this.s.tempsEcoule()) return;
     const cible = e.target as HTMLElement | null;
     if (cible?.closest('input, textarea, select')) return;
     const k = e.key.toLowerCase();
@@ -261,16 +270,8 @@ export class PassageQuizComponent implements OnInit, OnDestroy {
       if (k === 'escape') this.confirmerFin.set(false);
       return;
     }
-    if (this.timer.enPause()) {
-      if (k === 'p' || (k === 'enter' && cible?.tagName !== 'BUTTON')) {
-        e.preventDefault();
-        this.s.reprendre();
-      }
-      return;
-    }
     if (/^[1-9]$/.test(k)) this.s.choisir(Number(k) - 1);
     else if (/^[a-h]$/.test(k)) this.s.choisir(k.charCodeAt(0) - 97);
-    else if (k === 'p') this.s.pause();
     else if (k === 'f' && this.s.estExamen()) this.s.basculerMarque();
     else if (k === 'arrowright' && this.s.estExamen()) this.s.suivant();
     else if (k === 'arrowleft') this.s.precedent();
@@ -282,11 +283,21 @@ export class PassageQuizComponent implements OnInit, OnDestroy {
     }
   }
 
+  // Quitter / revenir dans la fenêtre (autre onglet, autre fenêtre, réduction)
   @HostListener('document:visibilitychange')
   surVisibilite(): void {
-    if (!document.hidden) return;
-    if (this.s.estExamen()) this.s.signalerSortie(); // anti-triche : on compte les sorties
-    else this.s.pause(); // entraînement : pause automatique
+    if (document.hidden) this.s.quitterFenetre();
+    else this.s.revenirFenetre();
+  }
+
+  @HostListener('window:blur')
+  surPerteFocus(): void {
+    this.s.quitterFenetre();
+  }
+
+  @HostListener('window:focus')
+  surRetourFocus(): void {
+    this.s.revenirFenetre();
   }
 
   @HostListener('window:beforeunload')
