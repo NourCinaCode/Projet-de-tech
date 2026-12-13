@@ -49,7 +49,7 @@ type Filtre = 'toutes' | 'erreurs' | 'correctes' | 'sans-reponse' | 'marquees';
         <div><span>⚡ Moyenne / question</span><b>{{ tempsMoyen }} s</b></div>
         <div><span>🔥 Meilleure série</span><b>{{ r.serieMax }}</b></div>
         @if (r.mode === 'entrainement') { <div><span>🧰 Jokers utilisés</span><b>{{ r.jokersUtilises }}</b></div> }
-        @if (r.mode === 'examen' && r.sortiesOnglet > 0) { <div><span>👀 Sorties d'onglet</span><b>{{ r.sortiesOnglet }}</b></div> }
+        @if (r.sortiesOnglet > 0) { <div><span>👀 Sorties d'onglet</span><b>{{ r.sortiesOnglet }}</b></div> }
       </section>
 
       <div class="actions">
