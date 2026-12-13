@@ -59,8 +59,11 @@ export class QuizSessionService {
   readonly jokers = signal<Jokers>({ ...JOKERS_INITIAUX });
   readonly sorties = signal(0);
   readonly termine = signal(false);
+  readonly tempsEcoule = signal(false); // temps global écoulé : on attend le clic « Voir les résultats »
 
   private seed = 0;
+  private dehors = false; // fenêtre quittée
+  private bloqueJusqua = 0; // garde-fou anti clic « de retour de fenêtre »
   private debutQuestion = Date.now();
   private jokersInitiaux: Jokers = { ...JOKERS_INITIAUX };
 
@@ -100,7 +103,7 @@ export class QuizSessionService {
       && !this.verrouillee() && !(this.cinquanteUtilise()[this.index()]);
   });
   readonly peutPasser = computed(() => !this.estExamen() && this.jokers().passer > 0 && !this.verrouillee());
-  readonly peutTemps = computed(() => !this.estExamen() && this.jokers().temps > 0 && !this.termine());
+  readonly peutTemps = computed(() => !this.estExamen() && this.jokers().temps > 0 && !this.termine() && !this.tempsEcoule());
 
   // --- Initialisation / reprise
   initialiser(quizId: number, params: ParametresSession, forcerNouveau = false): boolean {
@@ -167,6 +170,7 @@ export class QuizSessionService {
     this.serie.set(0);
     this.sorties.set(0);
     this.termine.set(false);
+    this.tempsEcoule.set(false);
     this.jokersInitiaux = params.mode === 'examen' ? { cinquante: 0, passer: 0, temps: 0 } : { ...JOKERS_INITIAUX };
     this.jokers.set({ ...this.jokersInitiaux });
   }
@@ -174,7 +178,7 @@ export class QuizSessionService {
   // --- Actions
   choisir(i: number): void {
     const q = this.question();
-    if (!q || this.termine() || this.timer.enPause() || this.verrouillee()) return;
+    if (!q || this.bloque() || this.timer.enPause() || this.verrouillee()) return;
     if (i < 0 || i >= q.options.length || this.optionsEliminees().includes(i)) return;
     // En examen, recliquer sur la réponse choisie la désélectionne
     this.majTab(this.reponses, this.index(), this.estExamen() && this.choix() === i ? null : i);
@@ -182,12 +186,12 @@ export class QuizSessionService {
   }
 
   valider(): void {
-    if (this.estExamen() || this.verrouillee() || this.choix() === null || this.timer.enPause() || this.termine()) return;
+    if (this.estExamen() || this.verrouillee() || this.choix() === null || this.timer.enPause() || this.bloque()) return;
     this.verrouillerCourante();
   }
 
   suivant(): void {
-    if (this.termine() || this.timer.enPause()) return;
+    if (this.bloque() || this.timer.enPause()) return;
     if (!this.estExamen() && !this.verrouillee()) return;
     if (this.estDerniere()) {
       if (!this.estExamen()) this.terminer();
@@ -201,7 +205,7 @@ export class QuizSessionService {
   }
 
   aller(i: number): void {
-    if (this.termine() || this.timer.enPause() || i < 0 || i >= this.total() || i === this.index()) return;
+    if (this.bloque() || this.timer.enPause() || i < 0 || i >= this.total() || i === this.index()) return;
     if (!this.estExamen() && (i !== this.index() + 1 || !this.verrouillee())) return;
     if (this.estExamen()) this.cumulerTemps();
     this.index.set(i);
@@ -213,7 +217,7 @@ export class QuizSessionService {
   }
 
   basculerMarque(): void {
-    if (this.termine()) return;
+    if (this.bloque()) return;
     this.majTab(this.marquees, this.index(), !this.marqueeCourante());
     this.sauvegarder();
   }
@@ -221,7 +225,7 @@ export class QuizSessionService {
   // --- Jokers (entraînement uniquement)
   cinquante(): void {
     const q = this.question();
-    if (!q || !this.peutCinquante()) return;
+    if (!q || this.bloque() || !this.peutCinquante()) return;
     const i = this.index();
     const mauvaises = q.options
       .map((_, k) => k)
@@ -236,14 +240,14 @@ export class QuizSessionService {
   }
 
   tempsBonus(): void {
-    if (!this.peutTemps()) return;
+    if (this.bloque() || !this.peutTemps()) return;
     this.timer.ajouter(BONUS_TEMPS_SECONDES);
     this.jokers.update(j => ({ ...j, temps: j.temps - 1 }));
     this.sauvegarder();
   }
 
   passer(): void {
-    if (!this.peutPasser()) return;
+    if (this.bloque() || !this.peutPasser()) return;
     this.jokers.update(j => ({ ...j, passer: j.passer - 1 }));
     this.majTab(this.reponses, this.index(), null);
     this.verrouillerCourante();
@@ -263,8 +267,34 @@ export class QuizSessionService {
     this.debutQuestion = Date.now();
   }
 
-  signalerSortie(): void {
-    if (this.estExamen() && !this.termine()) this.sorties.update(n => n + 1);
+  /**
+   * L'étudiant quitte la fenêtre/onglet : on passe directement à la question suivante (sans pause).
+   * - Entraînement : si la question n'était pas encore validée, elle compte comme sans réponse (0 pt).
+   *   Sur la dernière question, le quiz se termine.
+   * - Examen : on passe à la question suivante (sauf sur la dernière). Le chrono continue.
+   */
+  quitterFenetre(): void {
+    if (this.dehors || this.termine() || this.tempsEcoule()) return;
+    this.dehors = true;
+    this.sorties.update(n => n + 1);
+
+    if (this.estExamen()) {
+      if (!this.estDerniere()) this.aller(this.index() + 1);
+      return;
+    }
+    if (!this.verrouillee()) {
+      this.majTab(this.reponses, this.index(), null);
+      this.verrouillerCourante();
+    }
+    if (this.estDerniere()) this.terminer();
+    else this.aller(this.index() + 1);
+  }
+
+  /** Retour dans la fenêtre : on ignore les clics/touches pendant 0,7 s (le clic de retour ne doit rien valider) */
+  revenirFenetre(): void {
+    if (!this.dehors) return;
+    this.dehors = false;
+    this.bloqueJusqua = Date.now() + 700;
   }
 
   abandonner(): void {
@@ -341,10 +371,16 @@ export class QuizSessionService {
 
   private surTempsEcoule(): void {
     if (this.params().chrono === 'global') {
-      this.terminer();
+      // Pas de saut brutal vers les résultats : on affiche d'abord « Temps écoulé »
+      this.timer.arreter();
+      this.tempsEcoule.set(true);
     } else if (!this.verrouillee()) {
       this.verrouillerCourante(); // la réponse sélectionnée (ou aucune) est validée
     }
+  }
+
+  private bloque(): boolean {
+    return this.termine() || this.tempsEcoule() || Date.now() < this.bloqueJusqua;
   }
 
   private tempsReference(): number {
